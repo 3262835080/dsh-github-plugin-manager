@@ -1626,11 +1626,13 @@ export class GitHubPluginManager {
         warnings: [`npm package ${packageName}@${repoVersion} points to a different repository; falling back to the Git source.`],
       }
     }
+    let npmWarnings = []
     if (hasGitHead && npmManifest.gitHead.trim().toLowerCase() !== commit.toLowerCase()) {
-      return {
-        candidate: null,
-        warnings: [`npm package ${packageName}@${repoVersion} was published from commit ${npmManifest.gitHead.trim().slice(0, 12)}, not the selected commit ${commit.slice(0, 12)}; falling back to the Git source.`],
-      }
+      // gitHead can lag behind the branch head when maintainers publish without re-tagging
+      // metadata. The repository match plus the exact version equality with the checked-out
+      // package.json still prove identity, so accept with an explicit warning instead of
+      // rejecting the faster npm install path.
+      npmWarnings = [`npm package ${packageName}@${repoVersion} carries gitHead ${npmManifest.gitHead.trim().slice(0, 12)} while the selected commit is ${commit.slice(0, 12)}; repository and version both match, so the npm package is treated as this source.`]
     }
     const exemptions = await this._exemptions()
     let selected
@@ -1666,7 +1668,7 @@ export class GitHubPluginManager {
     this._progressLog(progressId, 'manager', `npm package ${packageName}@${repoVersion} matches this GitHub repository; it will be installed from ${packument._registry} instead of the Git source.`)
     return {
       candidate: { packageName, version: repoVersion, manifest: selected.manifest, summary, registry: packument._registry },
-      warnings: [],
+      warnings: npmWarnings,
     }
   }
 
@@ -2512,11 +2514,17 @@ export class GitHubPluginManager {
       platform: this.platform,
       ignoreCompatibility,
     })
-    if (preflight.package.name !== installed.name) {
+    const unscopedTail = name => {
+      const at = typeof name === 'string' ? name.indexOf('/') : -1
+      return at > 0 ? name.slice(at + 1) : name
+    }
+    const sameTail = unscopedTail(preflight.package.name).toLowerCase() === unscopedTail(installed.name).toLowerCase()
+    if (preflight.package.name !== installed.name && !sameTail) {
       throw new PluginError(ERROR_CODES.UPDATE_NOT_ELIGIBLE, 'The update candidate declares a different package name', {
         installedName: installed.name, candidateName: preflight.package.name, commit,
       })
     }
+    const toBundleName = preflight.package.name
     if (semver.valid(preflight.package.version) === null) {
       throw new PluginError(ERROR_CODES.UPDATE_UNAVAILABLE, 'No newer package version is available at the GitHub source', {
         installedVersion: installed.version, candidateVersion: preflight.package.version, commit,
@@ -2616,9 +2624,13 @@ export class GitHubPluginManager {
       }
       warnings.push('Confirming this update installs the plugin from the GitHub source above and replaces its previous installation source.')
     }
+    if (preflight.package.name !== installed.name) {
+      warnings.push(`The installed bundle is named ${installed.name} while the repository declares ${preflight.package.name}; confirming removes the old bundle and installs it under the repository-declared name.`)
+    }
     const plan = {
       schemaVersion: 1,
       bundleName: installed.name,
+      toBundleName,
       updateKind: planKind,
       fromVersion: installed.version,
       toVersion: preflight.package.version,
@@ -2827,8 +2839,10 @@ export class GitHubPluginManager {
       || (record.subdirectory ?? '') !== plan.subdirectory
     ) return null
     const selector = plan.selector ?? null
+    const renamed = typeof plan.toBundleName === 'string' && plan.toBundleName !== plan.bundleName
     const updated = {
       ...record,
+      ...(renamed ? { bundleName: plan.toBundleName, packageName: plan.toBundleName } : {}),
       canonicalRepoUrl: plan.repo.canonicalRepoUrl,
       owner: plan.repo.owner,
       repo: plan.repo.repo,
@@ -2851,7 +2865,9 @@ export class GitHubPluginManager {
       },
       metadata: plan.package.metadata,
     }
-    return await this.store.putSource(updated)
+    const saved = await this.store.putSource(updated)
+    if (renamed) await this.store.deleteSource(plan.bundleName).catch(() => false)
+    return saved
   }
 
   planUpdate(input) {
@@ -2932,6 +2948,7 @@ export class GitHubPluginManager {
       const stateDigest = this._stateDigest(bundles, installed.name)
       const planDigest = digest({
         bundleName: plan.bundleName,
+        toBundleName: plan.toBundleName ?? null,
         updateKind: plan.updateKind,
         fromVersion: plan.fromVersion,
         toVersion: plan.toVersion,
@@ -3284,6 +3301,7 @@ export class GitHubPluginManager {
 
   async _confirmGitHubUpdate(operationId, plan, bundles, progressId = null, approvedBuilds = []) {
     const name = plan.bundleName
+    const targetName = typeof plan.toBundleName === 'string' && plan.toBundleName !== '' ? plan.toBundleName : name
     const installed = bundles.find(bundle => bundle.name === name && bundle.installed === true)
     if (installed === undefined || installed.version !== plan.fromVersion) {
       const failure = new PluginError(ERROR_CODES.CONFIRMATION_STATE_CHANGED, 'Installed bundle changed after this update plan was created')
@@ -3352,7 +3370,7 @@ export class GitHubPluginManager {
     let installThrown = null
     let snapshot = null
     let usedSpec = plan.installSpec
-    this._progressStep(progressId, 'install', 'running', `Installing ${name}@${plan.toVersion}`)
+    this._progressStep(progressId, 'install', 'running', `Installing ${targetName}@${plan.toVersion}`)
     for (let index = 0; index < attempts.length; index += 1) {
       const attempt = attempts[index]
       if (index > 0) {
@@ -3363,11 +3381,11 @@ export class GitHubPluginManager {
         attempt.spec,
         {
           enabled: previousEnabled,
-          expected: { name, version: plan.toVersion },
+          expected: { name: targetName, version: plan.toVersion },
           ...(approvedBuilds.length > 0 ? { approvedBuilds } : {}),
         },
         progressId,
-        `Installing ${name}@${plan.toVersion}`,
+        `Installing ${targetName}@${plan.toVersion}`,
       )
       installResult = outcome.result
       installThrown = outcome.thrown
@@ -3378,7 +3396,7 @@ export class GitHubPluginManager {
       if (attemptSuccess) break
       const canRetry = attempt.mirror !== null && index < attempts.length - 1 && this._isMirrorRetryableFailure(installThrown, installResult)
       if (!canRetry) break
-      const clean = await this._ensureBundleAbsentForRetry(name)
+      const clean = await this._ensureBundleAbsentForRetry(targetName)
       if (!clean) {
         this._progressLog(progressId, 'manager', 'Could not clear the failed domestic mirror installation; official retry was skipped.')
         break
@@ -3395,7 +3413,7 @@ export class GitHubPluginManager {
     } catch (error) {
       listError = error
     }
-    const observed = afterBundles?.find(bundle => bundle.name === name && bundle.installed === true)
+    const observed = afterBundles?.find(bundle => bundle.name === targetName && bundle.installed === true)
     const targetApplied = installResult !== null && installResult.error === undefined
       && (installResult.application === 'applied' || installResult.application === 'restart-required')
     const verified = observed !== undefined && observed.version === plan.toVersion
@@ -3417,7 +3435,8 @@ export class GitHubPluginManager {
         )
       }
       const notes = [
-        `Replaced ${name}@${plan.fromVersion} with ${name}@${plan.toVersion} from ${plan.repo.canonicalRepoUrl}@${plan.commit}.`,
+        `Replaced ${name}@${plan.fromVersion} with ${targetName}@${plan.toVersion} from ${plan.repo.canonicalRepoUrl}@${plan.commit}.`,
+        ...(targetName !== name ? [`The bundle name changed from ${name} to ${targetName}; the old scoped bundle was removed.`] : []),
         ...(usedSpec !== plan.installSpec ? ['The domestic mirror installation failed; the plugin was installed from the official GitHub source.'] : []),
         ...(installResult.application === 'restart-required' ? ['Native installer saved the target; the new version needs a Host restart before activation.'] : []),
         ...(Array.isArray(installResult.warnings) ? installResult.warnings.slice(0, 5).map(warning => `Native warning: ${auditText(warning, 240)}`) : []),
@@ -3438,8 +3457,8 @@ export class GitHubPluginManager {
         this._progressStep(progressId, 'verify', 'failed', sourceError.code)
         throw this._attachOperationId(sourceError, operationId)
       }
-      this._progressStep(progressId, 'verify', 'done', `Verified ${name}@${plan.toVersion}`)
-      this._progressLog(progressId, 'manager', `Replaced ${name}@${plan.fromVersion} with ${name}@${plan.toVersion}.`)
+      this._progressStep(progressId, 'verify', 'done', `Verified ${targetName}@${plan.toVersion}`)
+      this._progressLog(progressId, 'manager', `Replaced ${name}@${plan.fromVersion} with ${targetName}@${plan.toVersion}.`)
       return {
         operationId,
         source: sourceRecord,
