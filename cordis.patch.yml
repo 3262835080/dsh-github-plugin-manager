@@ -1,0 +1,4 @@
+- insert:
+    - id: github-plugin-manager
+      name: dsh-github-plugin-manager
+      config: {}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "GitHub plugin manager",
+    "description": "Manage GitHub sources and updates for installed DSH plugins regardless of install origin, and install from public GitHub repositories.",
+    "detail": "docs/DETAIL.md"
+  }
+}

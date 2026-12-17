@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "GitHub 插件管理",
+    "description": "管理任意来源安装的 DSH 第三方插件的 GitHub 来源与更新，并可从公开 GitHub 仓库安装。",
+    "detail": "docs/DETAIL.md"
+  }
+}
