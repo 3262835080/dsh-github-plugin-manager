@@ -61,6 +61,12 @@ export async function handleRpcRequest(request, controller, logger) {
       case 'confirm-update':
         value = await controller.confirmUpdate(body.token, pick(body, ['progressId', 'ignoreCompatibility', 'approvedBuilds']))
         break
+      case 'plan-self-update':
+        value = await controller.planSelfUpdate(pick(body, ['progressId', 'repoUrl', 'tag', 'allowPrerelease']))
+        break
+      case 'confirm-self-update':
+        value = await controller.confirmSelfUpdate(body.token, pick(body, ['progressId']))
+        break
       case 'list-update-targets':
         value = await controller.listUpdateTargets(pick(body, ['bundleName']))
         break

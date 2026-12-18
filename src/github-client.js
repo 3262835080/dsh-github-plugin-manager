@@ -29,7 +29,7 @@ export class GitHubClient {
     this.apiBase = (options.apiBase ?? 'https://api.github.com').replace(/\/+$/, '')
     this.timeoutMs = options.timeoutMs ?? 15000
     this.now = options.now ?? Date.now
-    this.userAgent = options.userAgent ?? 'dsh-github-plugin-manager/0.1.2'
+    this.userAgent = options.userAgent ?? 'dsh-github-plugin-manager/0.2.0'
     this.apiMirrors = options.apiMirrors ?? (() => [])
     this.cache = new Map()
   }

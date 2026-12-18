@@ -1,6 +1,6 @@
 {
   "name": "dsh-github-plugin-manager",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Manage GitHub sources and updates for installed DSH plugins regardless of how they were installed, and install from public GitHub repositories.",
   "type": "module",
   "main": "./index.js",

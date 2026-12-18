@@ -245,6 +245,13 @@ window.__ModuleLoader__.load({
         'update.options.target.registry': 'npm registry',
         'update.options.url': 'GitHub repository URL',
         'update.options.url.placeholder': 'https://github.com/owner/repo',
+        'selfupdate.button': 'Self-update',
+        'selfupdate.title': 'Update the manager itself',
+        'selfupdate.intro': 'Check the manager\'s own GitHub releases and replace the installed version with the newest release package. The page reloads after the update; restart DeepSeek Harness to load it.',
+        'selfupdate.check': 'Check for manager updates',
+        'selfupdate.tag': 'Release tag',
+        'selfupdate.success': 'Manager updated',
+        'selfupdate.success.body': 'The manager was replaced with the release package. Restart DeepSeek Harness to load the new version.',
         'update.options.source.release': 'Release',
         'update.options.source.source': 'Source code',
         'update.options.source.registry': 'Registry',
@@ -614,6 +621,13 @@ window.__ModuleLoader__.load({
         'update.options.target.registry': 'npm 源',
         'update.options.url': 'GitHub 仓库地址',
         'update.options.url.placeholder': 'https://github.com/owner/repo',
+        'selfupdate.button': '自更新',
+        'selfupdate.title': '更新管理器自身',
+        'selfupdate.intro': '检查管理器自己的 GitHub 发布版本，并用最新发行版安装包替换当前安装。更新完成后本页会重载；需重启 DeepSeek Harness 才会加载新版本。',
+        'selfupdate.check': '检查管理器更新',
+        'selfupdate.tag': '发布标签',
+        'selfupdate.success': '管理器已更新',
+        'selfupdate.success.body': '管理器已替换为发行版安装包。请重启 DeepSeek Harness 以加载新版本。',
         'update.options.source.release': '发行版',
         'update.options.source.source': '源码安装',
         'update.options.source.registry': 'Registry',
@@ -2939,6 +2953,120 @@ window.__ModuleLoader__.load({
       );
     }
 
+
+    function SelfUpdateAction({ t, onDone }) {
+      const [open, setOpen] = useState(false);
+      const [busy, setBusy] = useState(false);
+      const [busyLabel, setBusyLabel] = useState('');
+      const [plan, setPlan] = useState(null);
+      const [token, setToken] = useState(null);
+      const [error, setError] = useState(null);
+      const [success, setSuccess] = useState(null);
+      const [progressId, setProgressId] = useState(null);
+      const [lastProgress, setLastProgress] = useState(null);
+
+      const openModal = useCallback(() => {
+        setPlan(null); setToken(null); setError(null); setSuccess(null); setLastProgress(null);
+        setOpen(true);
+      }, []);
+
+      const closeModal = useCallback(() => {
+        if (busy) return;
+        setOpen(false); setPlan(null); setToken(null); setError(null); setSuccess(null); setLastProgress(null);
+      }, [busy]);
+
+      const prepare = useCallback(async () => {
+        setError(null); setSuccess(null); setPlan(null); setToken(null); setLastProgress(null);
+        setBusy(true); setBusyLabel(t('progress.updatePlan'));
+        const nextProgressId = newProgressId();
+        setProgressId(nextProgressId);
+        try {
+          const result = await callRpc('plan-self-update', { progressId: nextProgressId });
+          const snapshot = await callRpc('progress', { id: nextProgressId }).catch(() => null);
+          if (snapshot) setLastProgress(snapshot);
+          setPlan(result.plan);
+          setToken(result.confirmationToken);
+        } catch (planError) {
+          const snapshot = await callRpc('progress', { id: nextProgressId }).catch(() => null);
+          if (snapshot) setLastProgress(snapshot);
+          setError(planError);
+        } finally {
+          setBusy(false); setBusyLabel('');
+        }
+      }, [t]);
+
+      const confirm = useCallback(async () => {
+        if (!token) return;
+        setError(null); setBusy(true); setBusyLabel(t('progress.updateConfirm'));
+        const nextProgressId = newProgressId();
+        setProgressId(nextProgressId);
+        try {
+          const result = await callRpc('confirm-self-update', { token, progressId: nextProgressId });
+          const snapshot = await callRpc('progress', { id: nextProgressId }).catch(() => null);
+          if (snapshot) setLastProgress(snapshot);
+          setSuccess(result.update);
+          setPlan(null); setToken(null);
+        } catch (confirmError) {
+          const snapshot = await callRpc('progress', { id: nextProgressId }).catch(() => null);
+          if (snapshot) setLastProgress(snapshot);
+          setPlan(null); setToken(null);
+          setError(confirmError);
+        } finally {
+          setBusy(false); setBusyLabel('');
+        }
+      }, [token, t]);
+
+      const restartRequired = Boolean(success && success.restartRequired === true);
+      return h('div', { className: 'ghpm-inline-action' },
+        h('button', {
+          type: 'button',
+          className: 'ghpm-button ghpm-button-small',
+          onClick: openModal,
+        }, t('selfupdate.button')),
+        open
+          ? h(ActionModal, { t, title: t('selfupdate.title'), onClose: closeModal, busy, wide: true },
+              success
+                ? h(SuccessBox, {
+                    t,
+                    title: t(restartRequired ? 'update.successRestart' : 'selfupdate.success'),
+                    body: t(restartRequired ? 'update.successRestartBody' : 'selfupdate.success.body'),
+                    onClose: closeModal,
+                  })
+                : (plan
+                    ? h(React.Fragment, null,
+                        h('div', { className: 'ghpm-inline-panel', role: 'region', 'aria-live': 'polite', 'aria-label': t('selfupdate.title') },
+                          h('h4', { className: 'ghpm-section-title' }, t('selfupdate.title')),
+                          h('dl', { className: 'ghpm-fields' },
+                            h(Field, { label: t('update.plan.from') }, plan.fromVersion || '—'),
+                            h(Field, { label: t('update.plan.to') }, plan.toVersion || '—'),
+                            h(Field, { label: t('selfupdate.tag'), mono: true }, plan.tag || '—'),
+                            h(Field, { label: t('update.plan.spec'), mono: true }, plan.installSpec || '—'),
+                            plan.mirror ? h(Field, { label: t('install.plan.mirror') }, plan.mirror.name || plan.mirror.id || '—') : null,
+                          ),
+                          h(PlanTextList, { t, title: t('update.plan.warnings'), items: asArray(plan.warnings).map(String) }),
+                          busy ? h(ActionProgress, { t, label: busyLabel, progressId }) : null,
+                          h(PlanActions, { t, busy, confirmLabel: t('button.confirmUpdate'), onConfirm: confirm, onCancel: () => { setPlan(null); setToken(null); } }),
+                        ),
+                      )
+                    : h(React.Fragment, null,
+                        h('p', { className: 'ghpm-note' }, t('selfupdate.intro')),
+                        error ? h(ActionError, { t, error, onDismiss: () => setError(null) }) : null,
+                        busy
+                          ? h(ActionProgress, { t, label: busyLabel, progressId })
+                          : (!error && lastProgress && lastProgress.status === 'failed'
+                              ? h('div', { className: 'ghpm-last-progress' },
+                                  h(ActionProgress, { t, label: lastProgress.title || '', progressId, progress: lastProgress }),
+                                )
+                              : null),
+                        h('div', { className: 'ghpm-form-actions' },
+                          h('button', { type: 'button', className: 'ghpm-button', onClick: closeModal, disabled: busy }, t('button.cancel')),
+                          h('button', { type: 'button', className: 'ghpm-button ghpm-button-primary', onClick: prepare, disabled: busy }, t('selfupdate.check')),
+                        ),
+                      )),
+            )
+          : null,
+      );
+    }
     function EntryRow({ t, entry, source, latest, openPackage, onChanged, mirrors }) {
       const sourceKind = source ? source.sourceKind : entry.sourceRecordKind;
       const repository = source
@@ -3586,6 +3714,7 @@ window.__ModuleLoader__.load({
               h('p', { className: 'ghpm-subtitle' }, t('tab.intro')),
             ),
             h('div', { className: 'ghpm-toolbar' },
+              h(SelfUpdateAction, { t, onDone: reload }),
               h('button', {
                 type: 'button',
                 className: 'ghpm-button ghpm-button-primary',

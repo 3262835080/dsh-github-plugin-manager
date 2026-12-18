@@ -7,6 +7,14 @@ import { auditText, digest, isPathWithin, isPlainObject, isoNow, metadataOf, saf
 import { githubRepositoryFromMetadata, isOfficialGitHubSource, normalizeSubdirectory, parseGitHubFromSource, parseGitHubRepositoryUrl, parseGitHubSourcePin, pinnedInstallSpec, pinnedMirrorInstallSpec } from './url.js'
 import { normalizeSelectorInput, resolveSelector } from './selector.js'
 import { preflightBackfillCandidate, preflightGitHubTarget, preflightInstall, probeGitMirror, readInstalledManifestSync } from './staging.js'
+import {
+  assertSelfRemovable,
+  chooseSelfUpdateRelease,
+  findSelfBundle,
+  parseSelfUpdateRepoUrl,
+  selectSelfUpdateAsset,
+  SELF_PACKAGE_NAME,
+} from './self-update.js'
 import { inspectBundleManifest } from './manifest.js'
 import { fetchNpmPackument, listRegistryPackageVersions, normalizePackageName, selectRegistryInstallVersion } from './registry.js'
 import { buildNpmRegistryRecord, defaultNpmRegistryRecords, DEFAULT_NPM_REGISTRIES } from './npm-registries.js'
@@ -2354,6 +2362,342 @@ export class GitHubPluginManager {
   // Update: native target or managed GitHub source, then one-time confirmation
   // ---------------------------------------------------------------------------
 
+
+  // ---------------------------------------------------------------------------
+  // Self-update: replace this manager from its own GitHub release package
+  // ---------------------------------------------------------------------------
+
+  /**
+  * Plan a self-update from the manager's own GitHub releases. The newest stable release
+  * providing dsh-github-plugin-manager-<version>.tgz wins; a specific tag may be requested.
+  * Read-only until confirmed.
+  */
+  async planSelfUpdate(input = {}) {
+    return await this._enqueue(() => this._planSelfUpdate(isPlainObject(input) ? input : {}))
+  }
+
+  async _planSelfUpdate(input) {
+    const progressId = typeof input.progressId === 'string' && input.progressId !== '' && input.progressId.length <= 200
+      ? input.progressId
+      : null
+    const target = { bundleName: SELF_PACKAGE_NAME, repoUrl: null, commit: null, version: null }
+    let operationId = null
+    if (progressId !== null) {
+      this._progressStart(progressId, 'plan-self-update', 'Self-update preflight', [
+        { id: 'check', label: 'Read the installed manager and its releases', weight: 2 },
+        { id: 'plan', label: 'Create the self-update plan', weight: 1 },
+      ])
+    }
+    try {
+      const bundles = await this._listBundles()
+      const self = findSelfBundle(bundles)
+      assertSelfRemovable(self)
+      const installedVersion = typeof self.version === 'string' ? self.version : null
+      if (installedVersion === null || semver.valid(installedVersion) === null) {
+        throw new PluginError(ERROR_CODES.UPDATE_NOT_ELIGIBLE, 'The installed manager has no semver version to compare against')
+      }
+      target.repoUrl = parseSelfUpdateRepoUrl(input.repoUrl).canonicalRepoUrl
+      const repo = parseSelfUpdateRepoUrl(input.repoUrl)
+      this._progressStep(progressId, 'check', 'running', 'Reading GitHub releases of the manager repository')
+      this._progressLog(progressId, 'manager', `Checking self-update releases at ${repo.canonicalRepoUrl}`)
+      let release = null
+      if (typeof input.tag === 'string' && input.tag !== '') {
+        release = await this.github.getReleaseByTag(repo, input.tag)
+      } else {
+        const releases = await this.github.listReleases(repo)
+        release = chooseSelfUpdateRelease(releases, installedVersion, { allowPrerelease: input.allowPrerelease === true })
+      }
+      if (release === null) {
+        throw new PluginError(ERROR_CODES.UPDATE_UNAVAILABLE, 'No newer self-update release is available', {
+          installedVersion,
+        })
+      }
+      const candidateVersion = String(release.tag_name ?? '').replace(/^[vV]/, '')
+      const asset = selectSelfUpdateAsset(release, candidateVersion)
+      if (asset === null) {
+        throw new PluginError(ERROR_CODES.UPDATE_UNAVAILABLE, `Release ${release.tag_name} does not provide a ${SELF_PACKAGE_NAME}-${candidateVersion}.tgz package asset`, {
+          tag: release.tag_name,
+        })
+      }
+      if (semver.valid(candidateVersion) === null) {
+        throw new PluginError(ERROR_CODES.UPDATE_UNAVAILABLE, 'The release tag does not carry a semver version', { tag: release.tag_name })
+      }
+      this._progressStep(progressId, 'check', 'done', `${SELF_PACKAGE_NAME}@${candidateVersion} (${release.tag_name})`)
+      this._progressStep(progressId, 'plan', 'running', 'Creating the one-time confirmation')
+      const officialInstallSpec = asset.browser_download_url
+      const selected = await this._selectDownloadSource(officialInstallSpec, {
+        owner: repo.owner,
+        repo: repo.repo,
+        tag: release.tag_name,
+        file: asset.name,
+      }, progressId)
+      const warnings = []
+      warnings.push('Confirming removes the currently installed manager and installs the release package; if the installation fails, the previous version is reinstalled best-effort.')
+      warnings.push('After a self-update, restart DeepSeek Harness so the new version is loaded.')
+      const now = isoNow(this.clock)
+      operationId = randomUUID()
+      const planDigest = digest({
+        kind: 'self-update',
+        installedVersion,
+        toVersion: candidateVersion,
+        tag: release.tag_name,
+        asset: asset.name,
+        installSpec: selected.url,
+      })
+      const stateDigest = this._stateDigest(bundles, SELF_PACKAGE_NAME)
+      const operation = {
+        ...this._baseOperation('update', target, null, ''),
+        id: operationId,
+        stateDigest,
+        planDigest,
+        notes: ['Self-update plan: the release package replaces the currently installed manager.'],
+      }
+      await this.store.putOperation(operation)
+      const plan = {
+        schemaVersion: 1,
+        bundleName: SELF_PACKAGE_NAME,
+        updateKind: 'self',
+        fromVersion: installedVersion,
+        toVersion: candidateVersion,
+        installedSource: typeof self.source === 'string' ? self.source : null,
+        tag: release.tag_name,
+        releasePackage: { tag: release.tag_name, assetName: asset.name },
+        repo: { owner: repo.owner, repo: repo.repo, canonicalRepoUrl: repo.canonicalRepoUrl },
+        installSpec: selected.url,
+        officialInstallSpec,
+        mirror: this._mirrorSummary(selected.mirror),
+        pendingBuilds: [],
+        package: { name: SELF_PACKAGE_NAME, version: candidateVersion, metadata: { name: SELF_PACKAGE_NAME, version: candidateVersion, description: null, author: null, repository: repo.canonicalRepoUrl, homepage: null } },
+        patches: [],
+        compatibility: { status: 'compatible' },
+        ignoreCompatibility: false,
+        scriptRisks: [],
+        riskList: [],
+        warnings,
+        createdAt: now,
+      }
+      const confirmation = this._issueToken('self-update', operationId, { plan }, stateDigest, planDigest)
+      this._progressStep(progressId, 'plan', 'done', 'Confirmation token issued')
+      this._progressLog(progressId, 'manager', `Self-update plan ready: ${installedVersion} -> ${candidateVersion}.`)
+      this._progressFinish(progressId, 'succeeded', null, { operationId, bundleName: SELF_PACKAGE_NAME, toVersion: candidateVersion })
+      return { plan, ...confirmation }
+    } catch (error) {
+      const failure = asPluginError(error)
+      if (operationId !== null) {
+        const existing = this.store.getOperation(operationId)
+        if (existing?.status === 'planned') {
+          const now = isoNow(this.clock)
+          await this.store.updateOperation(operationId, current => ({
+            ...current,
+            status: 'failed',
+            updatedAt: now,
+            finishedAt: now,
+            error: { code: failure.code, message: auditText(failure.message, 2000) },
+          })).catch(() => {})
+        }
+      } else {
+        const record = await this._recordFailedPlan('update', target, null, '', failure)
+        operationId = record?.id ?? null
+      }
+      this._progressFinish(progressId, 'failed', failure)
+      throw this._attachOperationId(failure, operationId)
+    }
+  }
+
+  confirmSelfUpdate(token, options = {}) {
+    return this._enqueue(() => this._confirmSelfUpdate(token, isPlainObject(options) ? options : {}))
+  }
+
+  async _confirmSelfUpdate(token, options = {}) {
+    const progressId = typeof options.progressId === 'string' && options.progressId !== '' && options.progressId.length <= 200
+      ? options.progressId
+      : null
+    if (progressId !== null) {
+      this._progressStart(progressId, 'confirm-self-update', 'Self-update', [
+        { id: 'claim', label: 'Validate the confirmation token', weight: 1 },
+        { id: 'remove', label: 'Remove the currently installed manager', weight: 2 },
+        { id: 'install', label: 'Install the release package', weight: 4 },
+        { id: 'verify', label: 'Verify the new version', weight: 2 },
+      ])
+    }
+    let claimed
+    try {
+      claimed = await this._claimToken(token, 'self-update')
+    } catch (error) {
+      this._progressFinish(progressId, 'failed', asPluginError(error))
+      throw error
+    }
+    const { operationId } = claimed.record
+    const { plan } = claimed.record.payload
+    const bundlesNow = await this._listBundles()
+    const self = findSelfBundle(bundlesNow)
+    if (self === undefined || self === null || self.version !== plan.fromVersion) {
+      const failure = new PluginError(ERROR_CODES.CONFIRMATION_STATE_CHANGED, 'The installed manager changed after this plan was created')
+      this._progressFinish(progressId, 'failed', failure)
+      throw failure
+    }
+    const startedAt = isoNow(this.clock)
+    await this.store.updateOperation(operationId, record => ({
+      ...record,
+      status: 'running',
+      phase: 'confirm',
+      updatedAt: startedAt,
+      error: null,
+      notes: this._withNotes(record, ['Self-update confirmed by an authenticated owner connection.']),
+    }))
+    const previousSource = typeof self.source === 'string' && self.source !== '' ? self.source : plan.installedSource
+    const previousEnabled = self.enabled === true
+    let removal = null
+    let removalThrown = null
+    this._progressStep(progressId, 'remove', 'running', `Removing ${SELF_PACKAGE_NAME}@${plan.fromVersion}`)
+    try {
+      removal = await this.pluginManager.removeBundle(SELF_PACKAGE_NAME)
+    } catch (error) {
+      removalThrown = error
+    }
+    if (removal?.packageResult?.logPath) {
+      this.progress.setLogPath(progressId, removal.packageResult.logPath)
+    }
+    if (removalThrown !== null || removal === null || removal.application === 'failed' || removal.application === 'cancelled') {
+      const failure = removalThrown !== null
+        ? this._nativeUpdateExceptionError(removalThrown)
+        : removal === null
+          ? new PluginError(ERROR_CODES.NATIVE_UPDATE_FAILED, 'DSH pluginManager returned no remove result')
+          : this._nativeUpdateFailureError(removal, this._nativeSnapshot(removal))
+      return await this._finishSelfUpdateFailure(operationId, plan, failure, this._nativeSnapshot(removal), { status: 'not-needed', error: null }, ['Could not remove the installed manager; nothing was changed.'], progressId)
+    }
+    this._progressStep(progressId, 'remove', 'done', `Removed ${SELF_PACKAGE_NAME}@${plan.fromVersion}`)
+    let installResult = null
+    let installThrown = null
+    let snapshot = null
+    let usedSpec = plan.installSpec
+    const attempts = [{ spec: plan.installSpec, mirror: plan.mirror ?? null }]
+    if (plan.mirror && typeof plan.officialInstallSpec === 'string' && plan.officialInstallSpec !== plan.installSpec) {
+      attempts.push({ spec: plan.officialInstallSpec, mirror: null })
+    }
+    for (let index = 0; index < attempts.length; index += 1) {
+      const attempt = attempts[index]
+      if (index > 0) {
+        this._progressLog(progressId, 'manager', 'Domestic mirror installation failed; retrying with the official GitHub source.')
+      }
+      const outcome = await this._installAttempt(
+        attempt.spec,
+        {
+          enabled: previousEnabled,
+          expected: { name: SELF_PACKAGE_NAME, version: plan.toVersion },
+        },
+        progressId,
+        `Installing ${SELF_PACKAGE_NAME}@${plan.toVersion}`,
+      )
+      installResult = outcome.result
+      installThrown = outcome.thrown
+      snapshot = this._nativeSnapshot(installResult)
+      usedSpec = attempt.spec
+      const applied = installThrown === null && installResult !== null && installResult.error === undefined
+        && (installResult.application === 'applied' || installResult.application === 'restart-required')
+      if (applied) break
+      const canRetry = attempt.mirror !== null && index < attempts.length - 1 && this._isMirrorRetryableFailure(installThrown, installResult)
+      if (!canRetry) break
+      const clean = await this._ensureBundleAbsentForRetry(SELF_PACKAGE_NAME)
+      if (!clean) break
+    }
+    if (snapshot.logPath !== null) this.progress.setLogPath(progressId, snapshot.logPath)
+    const applied = installThrown === null && installResult !== null && installResult.error === undefined
+      && (installResult.application === 'applied' || installResult.application === 'restart-required')
+    this._progressStep(progressId, 'install', applied ? 'done' : 'failed',
+      installThrown !== null ? 'Native installer threw an error' : installResult?.error?.code ? `Native installer reported ${installResult.error.code}` : 'Release package installed')
+    this._progressStep(progressId, 'verify', 'running', 'Checking the installed manager version')
+    let afterBundles = null
+    try {
+      afterBundles = await this._listBundles()
+    } catch {
+      afterBundles = null
+    }
+    const observed = afterBundles?.find(bundle => bundle.name === SELF_PACKAGE_NAME && bundle.installed === true)
+    const verified = observed !== undefined && observed.version === plan.toVersion
+    if (applied && verified) {
+      const finishedAt = isoNow(this.clock)
+      await this.store.updateOperation(operationId, record => ({
+        ...record,
+        status: 'succeeded',
+        phase: 'confirm',
+        finishedAt,
+        updatedAt: finishedAt,
+        result: snapshot,
+        rollback: { status: 'not-needed', error: null },
+        error: null,
+        notes: this._withNotes(record, [
+          `Self-updated ${SELF_PACKAGE_NAME} from ${plan.fromVersion} to ${plan.toVersion}.`,
+          'Restart DeepSeek Harness to load the new version.',
+        ]),
+      }))
+      this._progressStep(progressId, 'verify', 'done', `Verified ${SELF_PACKAGE_NAME}@${plan.toVersion}`)
+      this._progressFinish(progressId, 'succeeded', null, { operationId, bundleName: SELF_PACKAGE_NAME, toVersion: plan.toVersion, restartRequired: true })
+      return {
+        operationId,
+        bundle: {
+          name: SELF_PACKAGE_NAME,
+          version: observed.version ?? null,
+          enabled: observed.enabled === true,
+          source: observed.source ?? null,
+        },
+        update: {
+          from: plan.fromVersion,
+          to: plan.toVersion,
+          step: 'install',
+          application: installResult.application,
+          changed: installResult.changed === true,
+          restartRequired: installResult.application === 'restart-required',
+        },
+      }
+    }
+    const failure = installThrown !== null
+      ? this._nativeUpdateExceptionError(installThrown)
+      : installResult === null
+        ? new PluginError(ERROR_CODES.NATIVE_UPDATE_FAILED, 'DSH pluginManager returned no installation result')
+        : applied && !verified
+          ? new PluginError(ERROR_CODES.NATIVE_UPDATE_FAILED, 'The release package installed, but the expected version was not observed', { expectedVersion: plan.toVersion, observedVersion: observed?.version ?? null })
+          : this._nativeUpdateFailureError(installResult, snapshot)
+    const rollback = previousSource !== null && /^https?:\/\//i.test(previousSource)
+      ? { status: 'pending', error: null }
+      : { status: 'not-needed', error: null }
+    let restored = null
+    if (rollback.status === 'pending') {
+      this._progressLog(progressId, 'manager', `Attempting best-effort rollback to the previous package: ${previousSource}`)
+      try {
+        restored = await this.pluginManager.installBundle(previousSource, { enabled: previousEnabled, expected: { name: SELF_PACKAGE_NAME, version: plan.fromVersion } })
+        rollback.status = restored?.application === 'applied' || restored?.application === 'restart-required' ? 'succeeded' : 'failed'
+      } catch (rollbackError) {
+        rollback.status = 'failed'
+        rollback.error = auditText(rollbackError instanceof Error ? rollbackError.message : String(rollbackError), 500)
+      }
+    }
+    return await this._finishSelfUpdateFailure(operationId, plan, failure, snapshot, rollback, [
+      applied && !verified
+        ? 'The release package installed, but verification failed; check the installed version manually.'
+        : 'The release package installation failed.',
+      rollback.status === 'succeeded' ? `Rolled back to the previous version ${plan.fromVersion}.` : null,
+      rollback.status === 'failed' ? 'Automatic rollback did not complete; inspect the profile before retrying.' : null,
+    ].filter(Boolean), progressId)
+  }
+
+  async _finishSelfUpdateFailure(operationId, plan, failure, snapshot, rollback, notes, progressId = null) {
+    const now = isoNow(this.clock)
+    await this.store.updateOperation(operationId, record => ({
+      ...record,
+      status: 'failed',
+      phase: 'confirm',
+      finishedAt: now,
+      updatedAt: now,
+      result: snapshot,
+      rollback,
+      error: { code: failure.code, message: auditText(failure.message, 2000) },
+      notes: this._withNotes(record, notes),
+    }))
+    this._progressFinish(progressId, 'failed', failure, { operationId })
+    failure.details = { ...failure.details, operationId }
+    throw failure
+  }
   async _updatableBundle(bundleName) {
     const bundles = await this._listBundles()
     const installed = bundles.find(bundle => bundle.name === bundleName && bundle.installed === true && bundle.availability === 'profile')
