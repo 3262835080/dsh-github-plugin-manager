@@ -157,6 +157,7 @@ window.__ModuleLoader__.load({
         'install.identify.chooseTag': 'Choose a tag',
         'install.identify.prerelease': 'prerelease',
         'install.identify.empty': 'No branches, tags, or releases were found. You can check the repository directly or enter a commit manually.',
+        'install.identify.npm': 'npm package detected: this repository also publishes ',
         'install.identify.manual': 'Specify a commit manually',
         'install.identify.manualPlaceholder': '7-40 character commit hash',
         'install.identify.manualHint': 'When set, this commit overrides the version selection above.',
@@ -525,6 +526,7 @@ window.__ModuleLoader__.load({
         'install.identify.chooseTag': '选择标签',
         'install.identify.prerelease': '预发布',
         'install.identify.empty': '没有找到分支、标签或发布版本，可直接检查仓库或手动填写提交。',
+        'install.identify.npm': '已识别 npm 包：该仓库同时发布 ',
         'install.identify.manual': '手动指定提交',
         'install.identify.manualPlaceholder': '7-40 位提交哈希',
         'install.identify.manualHint': '填写后会覆盖上面的版本选择，直接按该提交安装。',
@@ -1707,6 +1709,7 @@ window.__ModuleLoader__.load({
             branches,
             tags,
             releases,
+            npmPackage: result && result.npmPackage && typeof result.npmPackage === 'object' ? result.npmPackage : null,
             warnings: asArray(result && result.warnings).map(String),
           });
           setOptionsForUrl(trimmed);
@@ -1757,6 +1760,13 @@ window.__ModuleLoader__.load({
               h('span', { className: 'ghpm-form-label' }, t('install.identify.repo') + ': '),
               h('code', { className: 'ghpm-mono' }, options.repo && options.repo.canonicalRepoUrl ? options.repo.canonicalRepoUrl : url.trim()),
             ),
+            options.npmPackage
+              ? h('div', { className: 'ghpm-note', role: 'status' },
+                  t('install.identify.npm')
+                  + options.npmPackage.packageName + '@' + options.npmPackage.version
+                  + ' (' + (options.npmPackage.registry || '') + ')',
+                )
+              : null,
             optionKinds.length > 0
               ? h('div', { className: 'ghpm-tabs ghpm-version-kinds', role: 'tablist', 'aria-label': t('install.identify.kind') },
                   optionKinds.map(kind => {

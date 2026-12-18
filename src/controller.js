@@ -1083,6 +1083,24 @@ export class GitHubPluginManager {
       typeof this.github.listTags === 'function' ? attempt('tags', () => this.github.listTags(repo)) : [],
       typeof this.github.listReleases === 'function' ? attempt('releases', () => this.github.listReleases(repo)) : [],
     ])
+    // Identify whether the default branch also publishes an npm package, so the UI can show
+    // the install route before the user runs the full preflight. Best-effort: any failure
+    // here leaves the hint absent and the preflight decides the final route.
+    let npmPackage = null
+    try {
+      const commit = await this.github.resolveCommit(repo, repoInfo.defaultBranch)
+      const detection = await this._detectNpmInstallCandidate(repo, commit, '', null, false)
+      if (detection.candidate !== null) {
+        npmPackage = {
+          packageName: detection.candidate.packageName,
+          version: detection.candidate.version,
+          registry: detection.candidate.registry,
+          warnings: detection.warnings,
+        }
+      }
+    } catch {
+      npmPackage = null
+    }
     result.branches = (Array.isArray(branches) ? branches : [])
       .filter(branch => branch !== null && typeof branch === 'object' && typeof branch.name === 'string' && branch.name !== '')
       .slice(0, 200)
@@ -1100,6 +1118,7 @@ export class GitHubPluginManager {
         publishedAt: typeof release.publishedAt === 'string' ? release.publishedAt : null,
         prerelease: release.prerelease === true,
       }))
+    result.npmPackage = npmPackage
     return result
   }
 
