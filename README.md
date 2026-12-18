@@ -85,6 +85,73 @@ locale/             # en / zh 文案
 docs/DETAIL.md      # 完整使用说明、边界与错误码
 ```
 
+## ⚠️ 注意事项（FAQ）
+
+### 什么样的插件可以被安装？
+
+一个 GitHub 仓库要能通过本管理器安装，它必须是一个 **DSH 插件包（bundle）**，即满足：
+
+1. **公开仓库**（私有仓库无法读取，本管理器不接收 PAT）。
+2. 仓库根目录（或所选子目录）有 `package.json`，其中声明：
+   - `dsh.bundle.patch`：一个或一组相对于包根的 cordis patch 文件路径（如 `./cordis.patch.yml`）。**没有这个字段就不是 DSH 插件**，预检直接报 `NOT_A_BUNDLE`。
+   - `name` / `version`（语义化版本）。
+   - `engines.dsh`：与当前 DSH 版本兼容的声明范围（不满足时默认拒绝，除非勾选「无视 DSH 兼容性」并承担风险）。
+3. （Git 源码安装时）依赖可以被隔离环境解析（预检会做依赖探测）；`main`/`exports` 指向的构建产物若被 .gitignore 排除，会收到「仓库未包含构建产物」警告。
+
+**不能安装的**：官方内置插件（本列表不显示也不可操作）、管理器自身（走「自更新」按钮）、非插件类仓库（库 / 工具 / 普通 npm 包）、需要私有凭据的仓库、声明平台不匹配当前系统的 bundle（`PLATFORM_UNSUPPORTED`）。
+
+### 为什么「GitHub 仓库」页签装不了某些插件，而「npm 包」页签可以？
+
+GitHub 页签要求仓库是 **DSH bundle**（见上）。纯 npm 包（没有 `dsh.bundle` 声明）请切到「npm 包」页签安装。反之，只有 GitHub 来源的插件用 npm 页签也找不到，各走各的通道。
+
+### GitHub API 频率限制（GITHUB_RATE_LIMITED）——为什么配了国内源还是没用？
+
+两个原因叠加：
+
+1. **Git / 下载模板 ≠ API 模板**。国内源的「加速前缀」和「Git / 下载模板」只翻译 `git fetch` 和 release 资产下载；**GitHub API（识别仓库、读 package.json、列分支标签发布）默认直连 api.github.com，除非你显式设置了「API 模板」**（高级模板里的 *GitHub API template*，如 `https://gh-proxy.com/{url}`）。不设 API 模板，API 请求永远吃本机出口 IP 的匿名配额。
+2. **匿名配额极小**：未认证的 api.github.com 每 IP 每小时只有 **60 次**，一次「识别 + 预检」就要消耗 5–10 次（仓库信息、commit、分支 / 标签 / 发布列表、package.json），很容易打满。
+
+应对：
+- 在国内源的高级模板里填 **API 模板**（实测 `https://gh-proxy.com/{url}` 独立配额 5000 次/小时，Contents / commits 端点均正常）；
+- 错误信息里带 `retry after <UTC 时间>`，等配额重置后再试；
+- 减少重复「识别选项」操作（已装插件的更新优先走保存的来源记录）；
+- 本管理器带 ETag 缓存（304 响应不消耗配额）。
+
+### 安装 / 更新失败，报错码怎么看？
+
+界面错误框的「错误码」字段对应如下常见值：
+
+| 错误码 | 含义与处理 |
+| --- | --- |
+| `NOT_A_BUNDLE` | 仓库没有 `dsh.bundle.patch` 声明，不是 DSH 插件，换 npm 包页签或换仓库 |
+| `GITHUB_RATE_LIMITED` | API 配额耗尽，见上一条 |
+| `REPOSITORY_NOT_FOUND_OR_ACCESS_DENIED` | 仓库不存在或不是公开仓库（私有仓库无法支持） |
+| `ALREADY_INSTALLED` | 同名插件或同仓库来源已安装，先卸载或改用「更新」 |
+| `INCOMPATIBLE_DSH` | `engines.dsh` 不满足；确认插件可信后勾选「无视 DSH 兼容性」 |
+| `PLATFORM_UNSUPPORTED` | bundle 声明的平台列表不含当前系统 |
+| `BUILD_APPROVAL_REQUIRED` | 有待批准的构建脚本；勾选「批准这些构建脚本并重试」（只对可信插件） |
+| `UPDATE_NOT_ELIGIBLE` | 该插件不可通过此管理器更新：官方插件、只读插件、或候选包名与已装包名完全无关（scoped 形式差异 `@scope/name` vs `name` 是允许的） |
+| `UPDATE_UNAVAILABLE` | 该来源没有比当前版本更新的目标（指定版本重装可绕过） |
+| `CONFIRMATION_EXPIRED` / `CONFIRMATION_USED` / `CONFIRMATION_STATE_CHANGED` | 确认令牌过期 / 已用 / 插件状态已变化，重新发起一次即可 |
+| `NETWORK_FAILED` / `STAGING_FAILED` | 网络不通或 Git 预检失败，检查国内源配置与网络 |
+| `HOST_RELOADED` | 插件刚被重载，刷新页面重试 |
+
+### 管理器自更新有什么要注意的？
+
+- 自更新只从管理器自己的 GitHub Release 读取 `dsh-github-plugin-manager-<版本>.tgz` 资产。
+- 确认后会**先删除当前安装再装新版**；安装失败时，若旧来源是 http(s) 地址会尽力回滚。
+- **更新完成后必须重启 DeepSeek Harness**，新版本才会真正加载（界面提示会明确要求重启）。
+
+### scoped 包名（`@scope/name`）有什么讲究？
+
+- 从 GitHub 仓库安装时，装出来的名字以仓库 `package.json` 声明为准。
+- 已装 `@scope/name` 的插件更新到声明 `name` 的仓库（去 scope 后尾段一致）是允许的：确认后旧包被删除、按仓库声明的名字安装，来源记录同步改名。完全不同的包名会被拒绝（防止装错插件）。
+- Git 回退时若 npm 包的 `gitHead` 是旧的发布提交（作者常见疏漏），只要仓库与版本都对得上，会照常采用 npm 包并附说明。
+
+### 官方插件为什么不在列表里？
+
+官方插件和管理器自身不属于第三方列表；官方插件的更新由 DSH 自身的插件管理页负责。
+
 ## 📖 文档
 
 完整的功能说明、安全边界、错误码表见 [docs/DETAIL.md](./docs/DETAIL.md)。
