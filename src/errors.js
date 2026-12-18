@@ -3,6 +3,8 @@
  * Codes are part of the host RPC surface; user-facing UI text is added in a later phase.
  */
 
+import { translateMessageToZh } from './error-messages.js'
+
 export const ERROR_CODES = Object.freeze({
   INVALID_INPUT: 'INVALID_INPUT',
   INVALID_GITHUB_URL: 'INVALID_GITHUB_URL',
@@ -115,9 +117,11 @@ export function fsError(error, what, stage = 'filesystem') {
  * @param {PluginError} error
  */
 export function errorPayload(error) {
+  const messageZh = translateMessageToZh(error.message)
   return {
     code: error.code,
     message: error.message,
+    ...(messageZh !== null && messageZh !== error.message ? { messageZh } : {}),
     details: error.details,
   }
 }

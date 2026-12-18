@@ -29,6 +29,7 @@ window.__ModuleLoader__.load({
         'error.title': 'Could not load GitHub manager data',
         'error.code': 'Error code',
         'error.message': 'Message',
+        'error.message.zh': 'Chinese message',
         'summary.label': 'Summary',
         'summary.thirdParty': 'Third-party bundles',
         'summary.githubSource': 'Native GitHub source',
@@ -405,6 +406,7 @@ window.__ModuleLoader__.load({
         'error.title': '无法加载 GitHub 管理数据',
         'error.code': '错误码',
         'error.message': '消息',
+        'error.message.zh': '中文说明',
         'summary.label': '概览',
         'summary.thirdParty': '第三方插件',
         'summary.githubSource': '原生 GitHub 来源',
@@ -766,12 +768,13 @@ window.__ModuleLoader__.load({
     };
 
     class RpcError extends Error {
-      constructor(code, message, status = 0, details = null) {
+      constructor(code, message, status = 0, details = null, messageZh = null) {
         super(message);
         this.name = 'RpcError';
         this.code = code;
         this.status = status;
         this.details = details;
+        this.messageZh = typeof messageZh === 'string' && messageZh !== '' ? messageZh : null;
       }
     }
 
@@ -803,6 +806,7 @@ window.__ModuleLoader__.load({
           failure && typeof failure.message === 'string' ? failure.message : 'HTTP ' + response.status,
           response.status,
           failure && typeof failure === 'object' && failure.details !== undefined ? failure.details : null,
+          failure && typeof failure.messageZh === 'string' ? failure.messageZh : null,
         );
       }
       if (!body || body.ok !== true) {
@@ -814,6 +818,7 @@ window.__ModuleLoader__.load({
             : 'The Host returned an invalid RPC response.',
           response.status,
           failure && typeof failure === 'object' && failure.details !== undefined ? failure.details : null,
+          failure && typeof failure.messageZh === 'string' ? failure.messageZh : null,
         );
       }
       return body.result;
@@ -1009,12 +1014,21 @@ window.__ModuleLoader__.load({
     function ErrorState({ t, error, onRetry }) {
       const code = readErrorCode(error) || t('common.unknown');
       const message = readErrorMessage(error) || t('common.unknown');
+      const messageZh = error && typeof error.messageZh === 'string' && error.messageZh && error.messageZh !== message
+        ? error.messageZh
+        : null;
       return h('div', { className: 'ghpm-error-box', role: 'alert' },
         h('div', { className: 'ghpm-error-title' }, t('error.title')),
         h('div', { className: 'ghpm-error-line' },
           h('span', { className: 'ghpm-error-label' }, t('error.code') + ': '),
           h('code', { className: 'ghpm-mono ghpm-error-code' }, code),
         ),
+        messageZh
+          ? h('div', { className: 'ghpm-error-line' },
+              h('span', { className: 'ghpm-error-label' }, t('error.message.zh') + ': '),
+              h('span', null, messageZh),
+            )
+          : null,
         h('div', { className: 'ghpm-error-line' },
           h('span', { className: 'ghpm-error-label' }, t('error.message') + ': '),
           h('span', null, message),
@@ -1028,6 +1042,9 @@ window.__ModuleLoader__.load({
     function InlineError({ t, error, onRetry }) {
       const code = readErrorCode(error) || t('common.unknown');
       const message = readErrorMessage(error) || t('common.unknown');
+      const messageZh = error && typeof error.messageZh === 'string' && error.messageZh && error.messageZh !== message
+        ? error.messageZh
+        : null;
       return h('div', { className: 'ghpm-error-box ghpm-error-inline', role: 'alert' },
         h('div', { className: 'ghpm-error-line' },
           h('span', { className: 'ghpm-error-label' }, t('error.code') + ': '),
@@ -1035,6 +1052,12 @@ window.__ModuleLoader__.load({
           h('span', { className: 'ghpm-error-label' }, ' — ' + t('error.message') + ': '),
           h('span', null, message),
         ),
+        messageZh
+          ? h('div', { className: 'ghpm-error-line' },
+              h('span', { className: 'ghpm-error-label' }, t('error.message.zh') + ': '),
+              h('span', null, messageZh),
+            )
+          : null,
         h('div', { className: 'ghpm-error-actions' },
           h('button', { type: 'button', className: 'ghpm-button ghpm-button-small', onClick: onRetry }, t('button.retry')),
         ),
@@ -1371,11 +1394,20 @@ window.__ModuleLoader__.load({
         ? rawDiagnostic.slice(0, 1200)
         : null;
       const showApprove = code === 'BUILD_APPROVAL_REQUIRED' && pendingBuilds.length > 0 && typeof onApproveBuilds === 'function';
+      const messageZh = error && typeof error.messageZh === 'string' && error.messageZh && error.messageZh !== message
+        ? error.messageZh
+        : null;
       return h('div', { className: 'ghpm-error-box ghpm-error-inline', role: 'alert' },
         h('div', { className: 'ghpm-error-line' },
           h('span', { className: 'ghpm-error-label' }, t('error.code') + ': '),
           h('code', { className: 'ghpm-mono ghpm-error-code' }, code),
         ),
+        messageZh
+          ? h('div', { className: 'ghpm-error-line' },
+              h('span', { className: 'ghpm-error-label' }, t('error.message.zh') + ': '),
+              h('span', null, messageZh),
+            )
+          : null,
         h('div', { className: 'ghpm-error-line' },
           h('span', { className: 'ghpm-error-label' }, t('error.message') + ': '),
           h('span', null, message),
