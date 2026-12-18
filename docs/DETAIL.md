@@ -9,6 +9,7 @@
 - **npm 源管理**：新增“npm 源”页签，可添加、编辑、启用、停用、删除和排序 npm 源（默认 npm 官方与 npmmirror）。npm 元数据查询（版本列表、GitHub 自动识别）按启用顺序尝试各源；npm 包安装会把解析出的源传给宿主 `installBundle`。
 - **从 GitHub 安装**：输入公开 GitHub 仓库 URL，可选分支、标签、发布、提交和仓库子目录，并可勾选“无视 DSH 兼容性，仍然安装”。先展示安装预检，再经确认调用宿主 `pluginManager.installBundle` 安装并写入来源记录。
 - **npm 包自动识别**：从 GitHub URL 安装时，如果所选 commit 的 `package.json` 声明了 DSH bundle，并且同名同版本的 npm 包已发布、其 `repository` 指向当前仓库且 `gitHead` 与所选 commit 一致（两项都缺失时不自动采用），则改用该 npm 包安装并保留 GitHub 来源记录；版本不一致、仓库不符或元数据无法验证时回退到 Git 源码并在预检中说明原因。Git 回退时如果 `main`/`exports` 指向的文件不在仓库中，会提示仓库缺少构建产物、Git 安装可能无法加载。
+  - 「识别选项」阶段即会检测 npm 包：识别成功后直接在界面显示「已识别 npm 包：包名@版本（源地址）」，无需先运行完整预检。
   - `gitHead` 滞后不再拒绝安装：只要 npm 包的 `repository` 指向当前仓库且版本与所选 commit 的 `package.json` 完全一致，即使 `gitHead` 是旧发布提交（维护者发布时未更新元数据的常见情况），也会改用 npm 包并在预检中说明。
 - **发行版安装包优先**：选择“发布”且该 GitHub Release 提供与包名、版本匹配的 `.tgz` 安装包资产时，预检改为通过 Contents API 读取清单与补丁文件并直接安装发行版安装包，不再执行 Git fetch，也不运行隔离依赖探测；下载地址同样按国内源探测并回退官方 GitHub。没有匹配资产时回退到固定 commit 的 Git 源码安装流程。
 - **设置或更改 GitHub 来源**：为任意已安装第三方插件设置或更改 GitHub 来源记录，包括已有原生 GitHub 来源的插件。检查只通过 GitHub Contents API 读取仓库根部（或所选子目录）的 `package.json` 和声明的补丁文件，不克隆或下载整个仓库；仓库必须包含同名的 DSH bundle 包。默认分支版本与已安装版本不一致时，需要明确勾选允许不一致。单独保存来源记录不会修改插件文件或 DSH 原生安装来源；后续从该来源执行的更新才会替换已安装包。
